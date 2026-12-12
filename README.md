@@ -99,6 +99,20 @@ For detailed architecture diagrams and concurrency models, see [docs/ARCHITECTUR
    > [!NOTE]
    > All required Python and ROS dependencies (such as `python3-grpcio`, `python3-protobuf`, `python3-opencv`, `python3-yaml`, and `cv_bridge`) are declared in `package.xml` and installed via `rosdep`. If you are developing in a standalone Python virtual environment without ROS 2, you can install via `pip install -r requirements.txt`.
 
+### 3.3 ROS 2 Humble / Ubuntu 22.04 (Docker) Note on `grpcio`
+
+> [!WARNING]
+> Ubuntu 22.04's system `apt` package `python3-grpcio` provides version `1.30.2`, which is below the minimum `grpcio>=1.44.0` declared in `requirements.txt` and can hang indefinitely during `grpc.server()` initialization inside Docker containers. The adapter validates `grpcio>=1.44.0` at startup and raises an error if an older version is detected.
+
+To install a compliant `grpcio` version into an isolated directory without overwriting system `apt` packages:
+
+```bash
+pip install --target "$HOME/.local/share/marus-grpc" "grpcio>=1.44.0"
+export PYTHONPATH="$HOME/.local/share/marus-grpc:$PYTHONPATH"
+```
+
+*(Alternatively, run `pip install --upgrade "grpcio>=1.44.0"` directly if modifying pip packages in your environment is acceptable.)*
+
 ---
 
 ## 4. Building the Package

@@ -19,6 +19,13 @@ try:
 except ImportError as e:
     HAS_DEPS = False
 
+try:
+    from marus2_ros_adapter import server as server_module
+    HAS_SERVER_MODULE = True
+except ImportError:
+    server_module = None
+    HAS_SERVER_MODULE = False
+
 TEST_PORT = 30058
 
 
@@ -82,3 +89,99 @@ class TestServer:
         assert data is not None
         assert data.pose.pose.position.z == 2.0, "z should be inverted to 2.0"
         assert data.pose.pose.position.x == 0.0, "x should be 0.0"
+
+
+@pytest.mark.skipif(not HAS_SERVER_MODULE, reason="server module dependencies not installed")
+class TestGrpcVersionCheck:
+
+    @pytest.mark.parametrize("version", ["1.30.2", "1.43.9", "0.99.0"])
+    def test_rejects_unsupported_version(self, monkeypatch, version):
+        errors = []
+        monkeypatch.setattr(server_module.grpc, "__version__", version, raising=False)
+        monkeypatch.setattr(server_module.rh, "logerr", errors.append)
+
+        with pytest.raises(RuntimeError) as exc_info:
+            server_module._check_grpc_version()
+
+        msg = str(exc_info.value)
+        assert version in msg
+        assert "1.44.0" in msg
+        assert len(errors) == 1
+
+    @pytest.mark.parametrize("version", ["1.44.0", "1.51.1", "1.86.0", "2.0.0"])
+    def test_accepts_supported_versions(self, monkeypatch, version):
+        errors = []
+        warnings = []
+        monkeypatch.setattr(server_module.grpc, "__version__", version, raising=False)
+        monkeypatch.setattr(server_module.rh, "logerr", errors.append)
+        monkeypatch.setattr(server_module.rh, "logwarn", warnings.append)
+
+        server_module._check_grpc_version()
+
+        assert errors == []
+        assert warnings == []
+
+    @pytest.mark.parametrize("version", [None, ""])
+    def test_warns_when_version_missing(self, monkeypatch, version):
+        warnings = []
+        monkeypatch.setattr(server_module.grpc, "__version__", version, raising=False)
+        monkeypatch.setattr(server_module.rh, "logwarn", warnings.append)
+
+        server_module._check_grpc_version()
+
+        assert len(warnings) == 1
+
+    @pytest.mark.parametrize("version", ["unknown", "1", "1.44rc1"])
+    def test_warns_when_version_unparseable(self, monkeypatch, version):
+        warnings = []
+        monkeypatch.setattr(server_module.grpc, "__version__", version, raising=False)
+        monkeypatch.setattr(server_module.rh, "logwarn", warnings.append)
+
+        server_module._check_grpc_version()
+
+        assert len(warnings) == 1
+
+
+@pytest.mark.skipif(not HAS_SERVER_MODULE, reason="server module dependencies not installed")
+class TestServerStartupGuards:
+
+    def test_main_checks_grpc_version_before_ros_init(self, monkeypatch):
+        init_calls = []
+        monkeypatch.setattr(server_module.grpc, "__version__", "1.30.2", raising=False)
+        monkeypatch.setattr(server_module.rh, "init", lambda *args, **kwargs: init_calls.append(args))
+
+        with pytest.raises(RuntimeError):
+            server_module.main()
+
+        assert init_calls == []
+
+    def test_serve_raises_and_shuts_down_on_bind_failure(self, monkeypatch):
+        errors = []
+        shutdown_calls = []
+
+        class DummyServer:
+            def add_generic_rpc_handlers(self, *args, **kwargs):
+                pass
+
+            def add_registered_method_handlers(self, *args, **kwargs):
+                pass
+
+            def add_insecure_port(self, addr):
+                return 0
+
+            def start(self):
+                raise AssertionError("server.start should not be called")
+
+            def stop(self, grace=None):
+                pass
+
+        monkeypatch.setattr(server_module.grpc, "server", lambda *args, **kwargs: DummyServer())
+        monkeypatch.setattr(server_module.rh, "logerr", errors.append)
+        monkeypatch.setattr(server_module.rh, "shutdown", lambda: shutdown_calls.append(True))
+
+        with pytest.raises(RuntimeError) as exc_info:
+            server_module.serve("127.0.0.1", 30052)
+
+        assert "Failed to bind gRPC server to 127.0.0.1:30052" in str(exc_info.value)
+        assert len(errors) == 1
+        assert shutdown_calls == [True]
