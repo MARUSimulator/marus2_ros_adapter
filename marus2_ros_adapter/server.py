@@ -15,6 +15,32 @@ import grpc
 
 from .grpc_utils import ros_handle as rh
 
+
+def _check_grpc_version():
+    version_str = getattr(grpc, "__version__", None)
+    if not version_str:
+        rh.logwarn("Unable to determine the installed grpcio version.")
+        return
+    try:
+        parsed_version = tuple(int(x) for x in version_str.split(".")[:2])
+    except ValueError:
+        rh.logwarn(f"Unable to parse installed grpcio version: {version_str}")
+        return
+    if len(parsed_version) < 2:
+        rh.logwarn(f"Unable to parse installed grpcio version: {version_str}")
+        return
+    if parsed_version < (1, 44):
+        msg = (
+            f"Unsupported grpcio version {version_str} detected "
+            "(minimum required: >= 1.44.0). "
+            "Older system packages (such as python3-grpcio 1.30.2 on Ubuntu 22.04 / ROS 2 Humble) "
+            "can hang during grpc.server() initialization, especially inside Docker containers. "
+            "Install grpcio>=1.44.0 (e.g. via pip or an isolated target directory prepended to PYTHONPATH)."
+        )
+        rh.logerr(msg)
+        raise RuntimeError(msg)
+
+
 try:
     import ping_pb2_grpc
     import sensor_streaming_pb2_grpc
@@ -116,9 +142,14 @@ def serve(server_ip: str, server_port: int):
     )
 
     listen_addr = f"{server_ip}:{server_port}"
-    server.add_insecure_port(listen_addr)
-    rh.loginfo(f"gRPC ROS adapter server running on {listen_addr}")
+    bound_port = server.add_insecure_port(listen_addr)
+    if bound_port == 0:
+        msg = f"Failed to bind gRPC server to {listen_addr}"
+        rh.logerr(msg)
+        rh.shutdown()
+        raise RuntimeError(msg)
     server.start()
+    rh.loginfo(f"gRPC ROS adapter server running on {listen_addr}")
 
     try:
         rh.spin()
@@ -131,6 +162,7 @@ def serve(server_ip: str, server_port: int):
 
 
 def main():
+    _check_grpc_version()
     rh.init("marus2_ros_adapter")
     server_ip = str(rh.get_param("server_ip") or "0.0.0.0")
     raw_port = rh.get_param("server_port") or rh.get_param("port") or 30052
